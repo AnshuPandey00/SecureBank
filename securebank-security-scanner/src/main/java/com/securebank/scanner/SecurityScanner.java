@@ -2,6 +2,7 @@ package com.securebank.scanner;
 
 import com.github.javaparser.JavaParser;
 import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.body.FieldDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.BlockStmt;
@@ -14,12 +15,12 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
- * Custom Static Security Analyzer for SecureBank
- * Detects the 12 intentional security vulnerabilities in the codebase
+ * Custom Static Security Analyzer for SecureBank.
+ * Detects the intentional security vulnerabilities across the codebase (all 23 findings),
+ * scanning both Java sources and application.properties files.
  */
 public class SecurityScanner {
 
@@ -42,8 +43,18 @@ public class SecurityScanner {
     public void scanProject(String projectPath) {
         try (Stream<Path> paths = Files.walk(Paths.get(projectPath))) {
             paths.filter(Files::isRegularFile)
-                    .filter(p -> p.toString().endsWith(".java"))
-                    .forEach(this::scanFile);
+                    .filter(p -> !p.toString().contains(File.separator + "target" + File.separator))
+                    // Scan the application, not the exploit tests that reference the same patterns
+                    .filter(p -> !p.toString().contains(File.separator + "test" + File.separator))
+                    .forEach(p -> {
+                        String name = p.toString();
+                        if (name.endsWith(".java")) {
+                            scanFile(p);
+                        } else if (name.endsWith("application.properties")
+                                && name.contains(File.separator + "main" + File.separator)) {
+                            scanPropertiesFile(p);
+                        }
+                    });
         } catch (IOException e) {
             System.err.println("Error scanning project: " + e.getMessage());
         }
@@ -66,6 +77,18 @@ public class SecurityScanner {
             scanForWeakRandom(cu, fileName);
             scanForCSRFDisabled(cu, fileName);
             scanForTenantIsolationFailure(cu, fileName);
+
+            // Extended detectors (remaining findings)
+            scanForPlaintextSecretStorage(cu, fileName);
+            scanForSensitiveFieldExposure(cu, fileName);
+            scanForMissingAccountLockout(cu, fileName);
+            scanForApiKeyInQueryParam(cu, fileName);
+            scanForOpenApiDocs(cu, fileName);
+            scanForTenantSelfSelection(cu, fileName);
+            scanForMissingAmountValidation(cu, fileName);
+            scanForAuditFromToken(cu, fileName);
+            scanForUsernameEnumeration(cu, fileName);
+            scanForVerboseError(cu, fileName);
 
         } catch (IOException e) {
             System.err.println("Error parsing file " + filePath + ": " + e.getMessage());
@@ -329,6 +352,305 @@ public class SecurityScanner {
         });
     }
 
+    /**
+     * CWE-256/312: API keys stored in plain text.
+     * Looks for a builder/setter call keyHash(<var>) where the value is a raw key, not a digest.
+     */
+    private void scanForPlaintextSecretStorage(CompilationUnit cu, String fileName) {
+        if (!fileName.contains("ApiKey")) return;
+
+        cu.findAll(MethodCallExpr.class).forEach(call -> {
+            if (call.getNameAsString().equals("keyHash") && call.getArguments().size() == 1) {
+                Expression arg = call.getArgument(0);
+                String argStr = arg.toString().toLowerCase();
+                boolean looksHashed = argStr.contains("hash") || argStr.contains("encode")
+                        || argStr.contains("digest") || argStr.contains("bcrypt");
+                if (arg instanceof NameExpr && !looksHashed) {
+                    findings.add(new SecurityFinding(
+                            "Plaintext Secret Storage (CWE-256)",
+                            fileName,
+                            call.getBegin().isPresent() ? call.getBegin().get().line : 0,
+                            "HIGH",
+                            call.toString(),
+                            "API key is persisted verbatim instead of hashed. " +
+                                    "Store only a strong one-way hash (e.g. SHA-256/bcrypt) of the key."
+                    ));
+                }
+            }
+        });
+    }
+
+    /**
+     * CWE-200: Sensitive entity fields serialized to JSON.
+     * Looks for passwordHash / keyHash fields without @JsonIgnore on a domain entity.
+     */
+    private void scanForSensitiveFieldExposure(CompilationUnit cu, String fileName) {
+        if (!fileName.contains("domain")) return;
+
+        cu.findAll(FieldDeclaration.class).forEach(field -> {
+            boolean sensitive = field.getVariables().stream()
+                    .anyMatch(v -> {
+                        String n = v.getNameAsString().toLowerCase();
+                        return n.equals("passwordhash") || n.equals("keyhash");
+                    });
+            boolean hasJsonIgnore = field.getAnnotations().stream()
+                    .anyMatch(a -> a.getNameAsString().equals("JsonIgnore"));
+
+            if (sensitive && !hasJsonIgnore) {
+                findings.add(new SecurityFinding(
+                        "Sensitive Data Exposure (CWE-200)",
+                        fileName,
+                        field.getBegin().isPresent() ? field.getBegin().get().line : 0,
+                        "MEDIUM",
+                        field.getVariables().toString(),
+                        "Secret field is serialized to API responses. " +
+                                "Annotate with @JsonIgnore or expose the entity through a DTO."
+                ));
+            }
+        });
+    }
+
+    /**
+     * CWE-307: No brute-force protection.
+     * Looks for isAccountNonLocked() hardcoded to return true.
+     */
+    private void scanForMissingAccountLockout(CompilationUnit cu, String fileName) {
+        cu.findAll(MethodDeclaration.class).forEach(method -> {
+            if (method.getNameAsString().equals("isAccountNonLocked") && method.getBody().isPresent()) {
+                String body = method.getBody().get().toString();
+                if (body.contains("return true")) {
+                    findings.add(new SecurityFinding(
+                            "Missing Account Lockout (CWE-307)",
+                            fileName,
+                            method.getBegin().isPresent() ? method.getBegin().get().line : 0,
+                            "MEDIUM",
+                            "isAccountNonLocked() { return true; }",
+                            "Account is never locked regardless of failed logins. " +
+                                    "Enforce lockout using the failedLoginAttempts / accountLocked fields."
+                    ));
+                }
+            }
+        });
+    }
+
+    /**
+     * CWE-598: Secret accepted from a URL query parameter.
+     * Looks for request.getParameter("...api...").
+     */
+    private void scanForApiKeyInQueryParam(CompilationUnit cu, String fileName) {
+        cu.findAll(MethodCallExpr.class).forEach(call -> {
+            if (call.getNameAsString().equals("getParameter") && call.getArguments().size() == 1
+                    && call.getArgument(0) instanceof StringLiteralExpr) {
+                String value = ((StringLiteralExpr) call.getArgument(0)).getValue().toLowerCase();
+                if (value.contains("api") && value.contains("key")) {
+                    findings.add(new SecurityFinding(
+                            "Secret in Query Parameter (CWE-598)",
+                            fileName,
+                            call.getBegin().isPresent() ? call.getBegin().get().line : 0,
+                            "MEDIUM",
+                            call.toString(),
+                            "API key read from a query parameter leaks into logs and history. " +
+                                    "Accept credentials only via headers (e.g. X-API-Key)."
+                    ));
+                }
+            }
+        });
+    }
+
+    /**
+     * CWE-1188: API documentation exposed without authentication.
+     * Looks for a permitAll security config that whitelists swagger / api-docs.
+     */
+    private void scanForOpenApiDocs(CompilationUnit cu, String fileName) {
+        if (!fileName.contains("SecurityConfig")) return;
+
+        boolean whitelistsDocs = cu.findAll(StringLiteralExpr.class).stream()
+                .map(s -> s.getValue().toLowerCase())
+                .anyMatch(v -> v.contains("swagger") || v.contains("api-docs"));
+        boolean permitsAll = cu.findAll(MethodCallExpr.class).stream()
+                .anyMatch(c -> c.getNameAsString().equals("permitAll"));
+
+        if (whitelistsDocs && permitsAll) {
+            findings.add(new SecurityFinding(
+                    "Unauthenticated API Docs (CWE-1188)",
+                    fileName,
+                    0,
+                    "LOW",
+                    "requestMatchers(\"/swagger-ui/**\", \"/v3/api-docs/**\").permitAll()",
+                    "Swagger UI / OpenAPI docs are world-readable. " +
+                            "Require authentication or disable them in production."
+            ));
+        }
+    }
+
+    /**
+     * CWE-269: Tenant chosen by the client at registration.
+     * Looks for getTenantId() being read from request data in an auth controller.
+     */
+    private void scanForTenantSelfSelection(CompilationUnit cu, String fileName) {
+        if (!fileName.contains("AuthController")) return;
+
+        boolean readsTenant = cu.findAll(MethodCallExpr.class).stream()
+                .anyMatch(c -> c.getNameAsString().equals("getTenantId"));
+        if (readsTenant) {
+            findings.add(new SecurityFinding(
+                    "Tenant Self-Selection (CWE-269)",
+                    fileName,
+                    0,
+                    "HIGH",
+                    "registerUser(..., request.getTenantId())",
+                    "tenantId is taken from the client at registration, breaking tenant isolation. " +
+                            "Derive tenantId on the server, never from the request body."
+            ));
+        }
+    }
+
+    /**
+     * CWE-20: Money movement without positive-amount validation.
+     * Looks for a transfer method that checks balance but never validates amount > 0.
+     */
+    private void scanForMissingAmountValidation(CompilationUnit cu, String fileName) {
+        cu.findAll(MethodDeclaration.class).forEach(method -> {
+            String name = method.getNameAsString().toLowerCase();
+            if ((name.contains("transfer") || name.contains("withdraw")) && method.getBody().isPresent()) {
+                String body = method.getBody().get().toString();
+                boolean movesMoney = body.contains("getBalance") && body.contains("amount");
+                boolean validatesPositive = body.contains("signum")
+                        || body.contains("ZERO") || body.contains("compareTo(BigDecimal.ZERO)");
+                if (movesMoney && !validatesPositive) {
+                    findings.add(new SecurityFinding(
+                            "Missing Amount Validation (CWE-20)",
+                            fileName,
+                            method.getBegin().isPresent() ? method.getBegin().get().line : 0,
+                            "HIGH",
+                            method.getNameAsString() + "()",
+                            "Transfer amount is never checked to be positive; a negative amount " +
+                                    "reverses the transfer. Reject amounts <= 0."
+                    ));
+                }
+            }
+        });
+    }
+
+    /**
+     * CWE-778: Audit identity taken from the (forgeable) token.
+     * Looks for AuditService.logAction deriving the actor from getCurrentUserId().
+     */
+    private void scanForAuditFromToken(CompilationUnit cu, String fileName) {
+        if (!fileName.contains("AuditService")) return;
+
+        cu.findAll(MethodDeclaration.class).forEach(method -> {
+            if (method.getNameAsString().equals("logAction") && method.getBody().isPresent()
+                    && method.getBody().get().toString().contains("getCurrentUserId")) {
+                findings.add(new SecurityFinding(
+                        "Audit Log Integrity (CWE-778)",
+                        fileName,
+                        method.getBegin().isPresent() ? method.getBegin().get().line : 0,
+                        "MEDIUM",
+                        "logAction(...) uses authService.getCurrentUserId()",
+                        "Audit actor is derived from the JWT principal, which can be forged. " +
+                                "Attribute audit records to a server-verified identity."
+                ));
+            }
+        });
+    }
+
+    /**
+     * CWE-204: User/response enumeration via distinct error messages.
+     * Looks for "... already exists" style messages in the auth layer.
+     */
+    private void scanForUsernameEnumeration(CompilationUnit cu, String fileName) {
+        if (!fileName.contains("Auth")) return;
+
+        boolean leaks = cu.findAll(StringLiteralExpr.class).stream()
+                .map(s -> s.getValue().toLowerCase())
+                .anyMatch(v -> v.contains("already exists"));
+        if (leaks) {
+            findings.add(new SecurityFinding(
+                    "User Enumeration (CWE-204)",
+                    fileName,
+                    0,
+                    "LOW",
+                    "\"Username already exists\" / \"Email already exists\"",
+                    "Distinct messages reveal whether a username/email is registered. " +
+                            "Return a single generic message for registration conflicts."
+            ));
+        }
+    }
+
+    /**
+     * CWE-209: Internal exception detail returned to the client.
+     * Looks for e.getMessage() surfaced in a controller response (flagged once per file).
+     */
+    private void scanForVerboseError(CompilationUnit cu, String fileName) {
+        if (!fileName.contains("Controller")) return;
+
+        boolean leaksMessage = cu.findAll(MethodCallExpr.class).stream()
+                .anyMatch(c -> c.getNameAsString().equals("getMessage")
+                        && c.getScope().isPresent()
+                        && c.getScope().get().toString().matches("e|ex|exception"));
+        if (leaksMessage) {
+            findings.add(new SecurityFinding(
+                    "Verbose Error Message (CWE-209)",
+                    fileName,
+                    0,
+                    "LOW",
+                    "ResponseEntity.badRequest().body(... + e.getMessage())",
+                    "Raw exception messages are returned to the caller. " +
+                            "Log details server-side and return a generic error to clients."
+            ));
+        }
+    }
+
+    /**
+     * Scans application.properties files for hardcoded secrets and verbose logging.
+     * CWE-798 (hardcoded credentials), CWE-532 (sensitive info in logs).
+     */
+    private void scanPropertiesFile(Path filePath) {
+        String fileName = filePath.toString();
+        try {
+            List<String> lines = Files.readAllLines(filePath);
+            for (int i = 0; i < lines.size(); i++) {
+                String raw = lines.get(i).trim();
+                int lineNo = i + 1;
+                if (raw.startsWith("#") || !raw.contains("=")) continue;
+
+                String key = raw.substring(0, raw.indexOf('=')).trim();
+                String value = raw.substring(raw.indexOf('=') + 1).trim();
+                boolean externalized = value.startsWith("${");
+
+                if (key.equals("jwt.secret") && !value.isEmpty() && !externalized) {
+                    findings.add(new SecurityFinding(
+                            "Hardcoded JWT Secret (CWE-798)",
+                            fileName, lineNo, "HIGH", key + "=" + truncate(value),
+                            "JWT signing secret is committed in configuration. " +
+                                    "Externalize it (e.g. ${JWT_SECRET}) and rotate it."));
+                }
+                if (key.endsWith("datasource.password") && !value.isEmpty() && !externalized) {
+                    findings.add(new SecurityFinding(
+                            "Hardcoded DB Password (CWE-798)",
+                            fileName, lineNo, "HIGH", key + "=" + truncate(value),
+                            "Database password is committed in configuration. " +
+                                    "Externalize it via an environment variable or secret manager."));
+                }
+                if ((key.startsWith("logging.level") && value.equalsIgnoreCase("DEBUG"))
+                        || (key.equals("spring.jpa.show-sql") && value.equalsIgnoreCase("true"))) {
+                    findings.add(new SecurityFinding(
+                            "Verbose Logging Configuration (CWE-532)",
+                            fileName, lineNo, "LOW", raw,
+                            "DEBUG / SQL logging can leak sensitive data. " +
+                                    "Use INFO or higher in production."));
+                }
+            }
+        } catch (IOException e) {
+            System.err.println("Error reading properties file " + fileName + ": " + e.getMessage());
+        }
+    }
+
+    private String truncate(String value) {
+        return value.length() > 24 ? value.substring(0, 24) + "..." : value;
+    }
+
     private void printFindings() {
         System.out.println("\n==========================================================");
         System.out.println("  SCAN RESULTS");
@@ -343,11 +665,13 @@ public class SecurityScanner {
         long critical = findings.stream().filter(f -> f.severity.equals("CRITICAL")).count();
         long high = findings.stream().filter(f -> f.severity.equals("HIGH")).count();
         long medium = findings.stream().filter(f -> f.severity.equals("MEDIUM")).count();
+        long low = findings.stream().filter(f -> f.severity.equals("LOW")).count();
 
         System.out.println("Total Findings: " + findings.size());
         System.out.println("  CRITICAL: " + critical);
         System.out.println("  HIGH: " + high);
         System.out.println("  MEDIUM: " + medium);
+        System.out.println("  LOW: " + low);
         System.out.println();
 
         // Print each finding

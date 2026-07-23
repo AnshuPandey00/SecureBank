@@ -38,7 +38,7 @@
         <spring-boot.version>3.2.5</spring-boot.version>
         <lombok.version>1.18.30</lombok.version>
         <mapstruct.version>1.5.5.Final</mapstruct.version>
-        <jjwt.version>0.12.3</jjwt.version>
+        <jjwt.version>0.11.5</jjwt.version>
         <springdoc.version>2.3.0</springdoc.version>
         <liquibase.version>4.25.1</liquibase.version>
         <postgresql.version>42.7.2</postgresql.version>

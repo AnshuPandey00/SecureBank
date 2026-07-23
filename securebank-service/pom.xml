@@ -21,6 +21,15 @@
             <groupId>com.securebank</groupId>
             <artifactId>securebank-core</artifactId>
         </dependency>
+        <!--
+            AuthService imports com.securebank.auth.{JwtTokenProvider,UserPrincipal} and
+            AuditService uses jakarta.servlet.http.HttpServletRequest. Depending on
+            securebank-auth supplies both (auth brings spring-boot-starter-web transitively).
+        -->
+        <dependency>
+            <groupId>com.securebank</groupId>
+            <artifactId>securebank-auth</artifactId>
+        </dependency>
 
         <!-- Spring Boot -->
         <dependency>
