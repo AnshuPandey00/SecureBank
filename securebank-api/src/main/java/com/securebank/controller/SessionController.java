@@ -1,53 +1,37 @@
 package com.securebank.controller;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.securebank.domain.UserSession;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.io.ByteArrayInputStream;
-import java.io.ObjectInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
 /**
- * VULNERABILITY: Insecure Deserialization (CWE-502)
- * This controller deserializes user-controlled data without validation
- * Can lead to Remote Code Execution (RCE)
+ * SECURE: session state is exchanged as JSON bound to a known type — no Java deserialization.
  */
 @RestController
 @RequestMapping("/api/session")
 public class SessionController {
 
+    private final ObjectMapper objectMapper = new ObjectMapper()
+            .findAndRegisterModules();
+
     /**
-     * VULNERABILITY: Insecure Deserialization (CWE-502)
-     * Deserializes base64-encoded Java objects from user input
-     * This is EXTREMELY dangerous and can lead to RCE
-     *
-     * EXPLOIT: Create a malicious serialized object (e.g., using ysoserial)
-     * that executes code when deserialized. Encode it as base64 and send it.
-     *
-     * Example attack flow:
-     * 1. Attacker creates a gadget chain using ysoserial
-     * 2. Serializes a malicious object that executes system commands
-     * 3. Base64 encodes it
-     * 4. Sends POST /api/session/restore with sessionData=<malicious_payload>
-     * 5. Server deserializes it, triggering code execution
+     * SECURE: the base64 payload is treated as JSON and parsed into a UserSession via Jackson.
+     * Native Java-serialized bytes are rejected (no ObjectInputStream, so no RCE gadget sink).
+     * The endpoint is preserved for teaching purposes; only the dangerous sink is neutralized.
      */
     @PostMapping("/restore")
     public ResponseEntity<?> restoreSession(@RequestParam String sessionData) {
         try {
-            // VULNERABLE: Deserializing untrusted data!
             byte[] bytes = Base64.getDecoder().decode(sessionData);
-            ByteArrayInputStream bais = new ByteArrayInputStream(bytes);
-            ObjectInputStream ois = new ObjectInputStream(bais);
-
-            // This is where the vulnerability is exploited
-            // Any malicious code in the serialized object will execute here
-            UserSession session = (UserSession) ois.readObject();
-            ois.close();
-
+            String json = new String(bytes, StandardCharsets.UTF_8);
+            UserSession session = objectMapper.readValue(json, UserSession.class);
             return ResponseEntity.ok(session);
         } catch (Exception e) {
-            return ResponseEntity.badRequest().body("Failed to restore session: " + e.getMessage());
+            return ResponseEntity.badRequest().body("Failed to restore session");
         }
     }
 

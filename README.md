@@ -5,9 +5,18 @@
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.2.5-brightgreen)
 ![Status](https://img.shields.io/badge/status-Educational%20Only-yellow)
 
-## ⚠️ WARNING
+## ✅ You are on the `secure` branch
 
-**This application contains INTENTIONAL security vulnerabilities for educational purposes.**
+**This branch is the remediated counterpart of `main`.** Every finding in
+[SECURITY-FINDINGS.md](SECURITY-FINDINGS.md) has been fixed here (parameterized SQL, ownership +
+tenant checks, DTOs, `SecureRandom`, hashed API keys, JWT algorithm pinning, pessimistic locking,
+externalized secrets, account lockout, generic error/registration messages, JSON session restore).
+The exploit tests are inverted to assert the attacks are now blocked (400/403/neutralized) and pass
+green. Compare against `main` to see each before/after.
+
+## ⚠️ WARNING (applies to `main`)
+
+**The `main` branch contains INTENTIONAL security vulnerabilities for educational purposes.**
 
 - **DO NOT deploy to production**
 - **DO NOT use real customer data**

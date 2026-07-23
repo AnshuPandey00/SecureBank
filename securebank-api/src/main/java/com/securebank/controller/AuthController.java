@@ -19,11 +19,12 @@ public class AuthController {
     @PostMapping("/register")
     public ResponseEntity<?> register(@RequestBody RegisterRequest request) {
         try {
+            // SECURE: tenant is assigned by the server, never taken from the request body.
             User user = authService.registerUser(
                     request.getUsername(),
                     request.getEmail(),
                     request.getPassword(),
-                    request.getTenantId()
+                    AuthService.DEFAULT_TENANT_ID
             );
 
             Map<String, Object> response = new HashMap<>();

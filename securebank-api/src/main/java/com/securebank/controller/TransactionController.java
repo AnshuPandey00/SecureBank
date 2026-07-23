@@ -37,16 +37,18 @@ public class TransactionController {
     @GetMapping("/search")
     public ResponseEntity<?> searchTransactions(@RequestParam String query) {
         try {
-            // VULNERABLE: String concatenation with user input!
-            String sql = "SELECT * FROM transactions WHERE description LIKE '%" + query + "%'";
-
+            // SECURE: parameterized query — user input is bound, never concatenated into SQL.
             @SuppressWarnings("unchecked")
-            List<Transaction> transactions = entityManager.createNativeQuery(sql, Transaction.class)
+            List<Transaction> transactions = entityManager
+                    .createNativeQuery("SELECT * FROM transactions WHERE description LIKE :pattern",
+                            Transaction.class)
+                    .setParameter("pattern", "%" + query + "%")
                     .getResultList();
 
             return ResponseEntity.ok(transactions);
         } catch (Exception e) {
-            return ResponseEntity.badRequest().body("Error: " + e.getMessage());
+            // SECURE: don't leak internal exception detail to the client.
+            return ResponseEntity.badRequest().body("Search failed");
         }
     }
 
@@ -62,8 +64,8 @@ public class TransactionController {
 
     @GetMapping("/all")
     public ResponseEntity<?> getAllTransactions() {
-        // VULNERABILITY: Tenant isolation failure
-        List<Transaction> transactions = transactionService.getAllTransactions();
+        // SECURE: scoped to the caller's tenant only.
+        List<Transaction> transactions = transactionService.getCurrentTenantTransactions();
         return ResponseEntity.ok(transactions);
     }
 }

@@ -1,5 +1,6 @@
 package com.securebank.domain;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.*;
 import java.time.LocalDateTime;
@@ -22,6 +23,8 @@ public class User {
     @Column(nullable = false, unique = true)
     private String email;
 
+    // SECURE: never serialize the password hash to API responses.
+    @JsonIgnore
     @Column(name = "password_hash", nullable = false)
     private String passwordHash;
 

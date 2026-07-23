@@ -33,9 +33,9 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
             String apiKey = getApiKeyFromRequest(request);
 
             if (StringUtils.hasText(apiKey)) {
-                // VULNERABILITY: Storing API keys in plain text (CWE-522)
-                // Should be hashed like passwords
-                Optional<ApiKey> apiKeyEntity = apiKeyRepository.findByKeyHashAndIsActiveTrue(apiKey);
+                // SECURE: compare the SHA-256 hash of the presented key against the stored hash.
+                Optional<ApiKey> apiKeyEntity = apiKeyRepository.findByKeyHashAndIsActiveTrue(
+                        com.securebank.util.ApiKeyHasher.sha256Hex(apiKey));
 
                 if (apiKeyEntity.isPresent()) {
                     ApiKey key = apiKeyEntity.get();
@@ -69,10 +69,8 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
     }
 
     private String getApiKeyFromRequest(HttpServletRequest request) {
-        String apiKey = request.getHeader("X-API-Key");
-        if (!StringUtils.hasText(apiKey)) {
-            apiKey = request.getParameter("api_key");
-        }
-        return apiKey;
+        // SECURE: accept the API key only from the header, never from a query parameter
+        // (query strings leak into logs, proxies, and browser history).
+        return request.getHeader("X-API-Key");
     }
 }

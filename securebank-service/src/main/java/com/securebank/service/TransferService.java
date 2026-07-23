@@ -42,27 +42,23 @@ public class TransferService {
      */
     @Transactional
     public Transaction processTransfer(Long fromAccountId, Long toAccountId, BigDecimal amount) {
-        // VULNERABLE: No locking on these reads!
-        Account fromAccount = accountRepository.findById(fromAccountId)
+        // SECURE: reject non-positive amounts before moving any money.
+        if (amount == null || amount.signum() <= 0) {
+            throw new IllegalArgumentException("Amount must be positive");
+        }
+
+        // SECURE: pessimistic write lock closes the read-check-write race window.
+        Account fromAccount = accountRepository.findByIdWithLock(fromAccountId)
                 .orElseThrow(() -> new RuntimeException("From account not found"));
 
-        Account toAccount = accountRepository.findById(toAccountId)
+        Account toAccount = accountRepository.findByIdWithLock(toAccountId)
                 .orElseThrow(() -> new RuntimeException("To account not found"));
 
-        // Check balance without locking
         if (fromAccount.getBalance().compareTo(amount) < 0) {
             throw new RuntimeException("Insufficient balance");
         }
 
-        // VULNERABILITY: Race condition window - multiple threads can get here simultaneously
-        // Simulate processing delay to make race condition more exploitable
-        try {
-            Thread.sleep(100);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        // Update balances (multiple threads can do this concurrently)
+        // Update balances under the held locks.
         fromAccount.setBalance(fromAccount.getBalance().subtract(amount));
         toAccount.setBalance(toAccount.getBalance().add(amount));
 

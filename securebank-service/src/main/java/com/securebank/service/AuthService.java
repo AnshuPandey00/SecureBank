@@ -17,6 +17,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AuthService {
 
+    /** SECURE: server-assigned default tenant for self-service registration. */
+    public static final Long DEFAULT_TENANT_ID = 1L;
+
     @Autowired
     private UserRepository userRepository;
 
@@ -31,12 +34,10 @@ public class AuthService {
 
     @Transactional
     public User registerUser(String username, String email, String password, Long tenantId) {
-        if (userRepository.findByUsername(username).isPresent()) {
-            throw new RuntimeException("Username already exists");
-        }
-
-        if (userRepository.findByEmail(email).isPresent()) {
-            throw new RuntimeException("Email already exists");
+        // SECURE: a single generic message for either conflict prevents username/email enumeration.
+        if (userRepository.findByUsername(username).isPresent()
+                || userRepository.findByEmail(email).isPresent()) {
+            throw new RuntimeException("Registration failed");
         }
 
         User user = User.builder()
@@ -52,13 +53,43 @@ public class AuthService {
         return userRepository.save(user);
     }
 
-    public String authenticateUser(String username, String password) {
-        Authentication authentication = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(username, password)
-        );
+    /** SECURE: lock an account after this many consecutive failed logins. */
+    public static final int MAX_FAILED_ATTEMPTS = 5;
 
-        SecurityContextHolder.getContext().setAuthentication(authentication);
-        return tokenProvider.generateToken(authentication);
+    public String authenticateUser(String username, String password) {
+        User user = userRepository.findByUsername(username).orElse(null);
+
+        // SECURE: refuse authentication for a locked account.
+        if (user != null && Boolean.TRUE.equals(user.getAccountLocked())) {
+            throw new RuntimeException("Account locked");
+        }
+
+        try {
+            Authentication authentication = authenticationManager.authenticate(
+                    new UsernamePasswordAuthenticationToken(username, password)
+            );
+            SecurityContextHolder.getContext().setAuthentication(authentication);
+
+            // SECURE: reset the failure counter on a successful login.
+            if (user != null && user.getFailedLoginAttempts() != null
+                    && user.getFailedLoginAttempts() > 0) {
+                user.setFailedLoginAttempts(0);
+                userRepository.save(user);
+            }
+            return tokenProvider.generateToken(authentication);
+        } catch (org.springframework.security.core.AuthenticationException ex) {
+            // SECURE: count the failure and lock the account past the threshold.
+            if (user != null) {
+                int attempts = (user.getFailedLoginAttempts() == null ? 0
+                        : user.getFailedLoginAttempts()) + 1;
+                user.setFailedLoginAttempts(attempts);
+                if (attempts >= MAX_FAILED_ATTEMPTS) {
+                    user.setAccountLocked(true);
+                }
+                userRepository.save(user);
+            }
+            throw ex;
+        }
     }
 
     public UserPrincipal getCurrentUser() {

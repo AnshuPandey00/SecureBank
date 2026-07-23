@@ -2,17 +2,19 @@ package com.securebank.service;
 
 import com.securebank.domain.ApiKey;
 import com.securebank.repository.ApiKeyRepository;
+import com.securebank.util.ApiKeyHasher;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.security.SecureRandom;
+import java.util.HexFormat;
 import java.util.List;
-import java.util.Random;
 
 /**
- * VULNERABILITY: Cryptographic Failure (CWE-327)
- * Using java.util.Random for API key generation
- * Predictable random number generation allows attackers to guess API keys
+ * SECURE: API keys are generated with SecureRandom, shown to the caller exactly once, and stored
+ * only as a SHA-256 hash. Ownership is enforced on revoke.
  */
 @Service
 public class ApiKeyService {
@@ -23,44 +25,44 @@ public class ApiKeyService {
     @Autowired
     private AuthService authService;
 
-    /**
-     * VULNERABILITY: Weak Random Number Generator (CWE-330, CWE-327)
-     * java.util.Random is NOT cryptographically secure
-     * Attackers can predict the sequence and generate valid API keys
-     */
-    private final Random random = new Random();
+    // SECURE: cryptographically strong RNG for key material.
+    private final SecureRandom secureRandom = new SecureRandom();
 
-    /**
-     * VULNERABILITY: Predictable API Key Generation (CWE-327)
-     * API keys are generated using predictable Random
-     * Should use SecureRandom or UUID
-     *
-     * EXPLOIT: Monitor a few generated API keys to determine the Random seed
-     * Then predict future API keys
-     */
+    /** Result of key generation: the persisted record plus the one-time plaintext key. */
+    public static class GeneratedApiKey {
+        private final ApiKey apiKey;
+        private final String plaintextKey;
+
+        public GeneratedApiKey(ApiKey apiKey, String plaintextKey) {
+            this.apiKey = apiKey;
+            this.plaintextKey = plaintextKey;
+        }
+
+        public ApiKey getApiKey() { return apiKey; }
+        public String getPlaintextKey() { return plaintextKey; }
+    }
+
     @Transactional
-    public ApiKey generateApiKey(Long userId, String permissions) {
-        String apiKey = generateKey();
+    public GeneratedApiKey generateApiKey(Long userId, String permissions) {
+        String plaintextKey = generateKey();
 
         ApiKey key = ApiKey.builder()
                 .userId(userId)
-                .keyHash(apiKey) // VULNERABILITY: Also storing in plain text instead of hashing
+                // SECURE: store only the hash of the key, never the key itself.
+                .keyHash(ApiKeyHasher.sha256Hex(plaintextKey))
                 .permissionsJson(permissions)
                 .isActive(true)
                 .tenantId(authService.getCurrentTenantId())
                 .build();
 
-        return apiKeyRepository.save(key);
+        ApiKey saved = apiKeyRepository.save(key);
+        return new GeneratedApiKey(saved, plaintextKey);
     }
 
-    /**
-     * VULNERABILITY: Weak key generation (CWE-327)
-     * Using Random.nextLong() which is predictable
-     */
     private String generateKey() {
-        // VULNERABLE: Using Random instead of SecureRandom!
-        long randomValue = random.nextLong();
-        return "sk_" + Long.toHexString(Math.abs(randomValue));
+        byte[] bytes = new byte[24];
+        secureRandom.nextBytes(bytes);
+        return "sk_" + HexFormat.of().formatHex(bytes);
     }
 
     public List<ApiKey> getUserApiKeys(Long userId) {
@@ -77,6 +79,10 @@ public class ApiKeyService {
     public void revokeApiKey(Long keyId) {
         ApiKey key = apiKeyRepository.findById(keyId)
                 .orElseThrow(() -> new RuntimeException("API key not found"));
+        // SECURE: a user may only revoke their own keys.
+        if (!key.getUserId().equals(authService.getCurrentUserId())) {
+            throw new AccessDeniedException("Not authorized to revoke this key");
+        }
         key.setIsActive(false);
         apiKeyRepository.save(key);
     }

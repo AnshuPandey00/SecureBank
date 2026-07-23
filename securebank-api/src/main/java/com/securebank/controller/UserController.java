@@ -41,7 +41,11 @@ public class UserController {
     @PutMapping("/{userId}")
     public ResponseEntity<?> updateUser(@PathVariable Long userId, @RequestBody UserUpdateRequest request) {
         try {
-            // VULNERABLE: No check if userId matches authenticated user!
+            // SECURE: a user may only update their own record.
+            if (!userId.equals(authService.getCurrentUserId())) {
+                return ResponseEntity.status(403).body("Forbidden");
+            }
+
             User user = userRepository.findById(userId)
                     .orElseThrow(() -> new RuntimeException("User not found"));
 
@@ -52,7 +56,7 @@ public class UserController {
             userRepository.save(user);
             return ResponseEntity.ok(user);
         } catch (Exception e) {
-            return ResponseEntity.badRequest().body("Update failed: " + e.getMessage());
+            return ResponseEntity.badRequest().body("Update failed");
         }
     }
 
@@ -63,7 +67,10 @@ public class UserController {
     @GetMapping("/{userId}")
     public ResponseEntity<?> getUser(@PathVariable Long userId) {
         try {
-            // VULNERABLE: No authorization check
+            // SECURE: a user may only read their own record.
+            if (!userId.equals(authService.getCurrentUserId())) {
+                return ResponseEntity.status(403).body("Forbidden");
+            }
             User user = userRepository.findById(userId)
                     .orElseThrow(() -> new RuntimeException("User not found"));
             return ResponseEntity.ok(user);

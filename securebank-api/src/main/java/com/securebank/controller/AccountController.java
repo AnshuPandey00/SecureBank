@@ -48,8 +48,11 @@ public class AccountController {
     @GetMapping("/{id}")
     public ResponseEntity<?> getAccount(@PathVariable Long id) {
         try {
-            // VULNERABLE: No check if this account belongs to the authenticated user!
             Account account = accountService.getAccountById(id);
+            // SECURE: verify the account belongs to the authenticated user.
+            if (!account.getUserId().equals(authService.getCurrentUserId())) {
+                return ResponseEntity.status(403).body("Forbidden");
+            }
             return ResponseEntity.ok(account);
         } catch (Exception e) {
             return ResponseEntity.notFound().build();
@@ -63,7 +66,11 @@ public class AccountController {
     @GetMapping("/{id}/transactions")
     public ResponseEntity<?> getAccountTransactions(@PathVariable Long id) {
         try {
-            // VULNERABLE: No check if this account belongs to the authenticated user!
+            Account account = accountService.getAccountById(id);
+            // SECURE: verify ownership before returning the account's transactions.
+            if (!account.getUserId().equals(authService.getCurrentUserId())) {
+                return ResponseEntity.status(403).body("Forbidden");
+            }
             List<Transaction> transactions = transactionService.getAccountTransactions(id);
             return ResponseEntity.ok(transactions);
         } catch (Exception e) {

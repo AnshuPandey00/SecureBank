@@ -21,6 +21,8 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
 
     List<Transaction> findByFromAccountIdAndTenantId(Long fromAccountId, Long tenantId);
 
+    List<Transaction> findByTenantId(Long tenantId);
+
     List<Transaction> findByStatus(TransactionStatus status);
 
     @Query("SELECT t FROM Transaction t WHERE t.fromAccountId = :accountId OR t.toAccountId = :accountId ORDER BY t.createdAt DESC")

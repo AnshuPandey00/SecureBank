@@ -22,15 +22,21 @@ public class TransactionService {
     }
 
     public Transaction getTransactionById(Long id) {
-        return transactionRepository.findById(id)
+        // SECURE: only return the transaction if it belongs to the caller's tenant.
+        Long tenantId = authService.getCurrentTenantId();
+        Transaction transaction = transactionRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Transaction not found"));
+        if (!tenantId.equals(transaction.getTenantId())) {
+            throw new org.springframework.security.access.AccessDeniedException("Not authorized");
+        }
+        return transaction;
     }
 
     /**
-     * VULNERABILITY: Tenant Isolation Failure (CWE-566)
-     * Returns all transactions across all tenants
+     * SECURE: scoped to the caller's tenant (replaces the unfiltered findAll()).
      */
-    public List<Transaction> getAllTransactions() {
-        return transactionRepository.findAll();
+    public List<Transaction> getCurrentTenantTransactions() {
+        Long tenantId = authService.getCurrentTenantId();
+        return transactionRepository.findByTenantId(tenantId);
     }
 }

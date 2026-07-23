@@ -11,12 +11,13 @@ import java.nio.charset.StandardCharsets;
 import java.util.Date;
 
 /**
- * VULNERABILITY: JWT Algorithm Confusion (CWE-347)
- * This implementation accepts JWT tokens with "none" algorithm
- * Attackers can forge tokens by setting alg: "none" and removing signature
+ * SECURE: tokens are signed with HS512 and the parser pins that algorithm on verification,
+ * rejecting unsigned ("none") or algorithm-swapped tokens.
  */
 @Component
 public class JwtTokenProvider {
+
+    private static final SignatureAlgorithm REQUIRED_ALG = SignatureAlgorithm.HS512;
 
     @Value("${jwt.secret:ThisIsAVerySecureSecretKeyForJWTTokenGeneration1234567890}")
     private String jwtSecret;
@@ -60,21 +61,15 @@ public class JwtTokenProvider {
     }
 
     /**
-     * VULNERABILITY: Algorithm Confusion Attack (CWE-347)
-     * This method does NOT verify the algorithm used in the JWT
-     * An attacker can set "alg": "none" and the token will be accepted
-     *
-     * EXPLOIT: Create a JWT with header {"alg":"none","typ":"JWT"}
-     * and remove the signature part
+     * SECURE: verifies signature AND pins the expected algorithm, rejecting "none"/swapped tokens.
      */
     public boolean validateToken(String token) {
         try {
-            // VULNERABLE: This accepts tokens with "none" algorithm!
-            Jwts.parserBuilder()
+            Jws<Claims> jws = Jwts.parserBuilder()
                     .setSigningKey(getSigningKey())
                     .build()
                     .parseClaimsJws(token);
-            return true;
+            return REQUIRED_ALG.getValue().equals(jws.getHeader().getAlgorithm());
         } catch (SecurityException ex) {
             System.err.println("Invalid JWT signature");
         } catch (MalformedJwtException ex) {

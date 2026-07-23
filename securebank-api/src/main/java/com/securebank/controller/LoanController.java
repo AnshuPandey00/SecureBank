@@ -46,18 +46,40 @@ public class LoanController {
      * This will create a pre-approved loan without manager review!
      */
     @PostMapping("/apply")
-    public ResponseEntity<?> applyForLoan(@RequestBody Loan loan) {
+    public ResponseEntity<?> applyForLoan(@RequestBody LoanApplicationRequest request) {
         try {
-            // VULNERABLE: Loan object can have status and approvedBy already set!
+            // SECURE: build the entity from an allow-listed DTO; status/approvedBy are never
+            // client-controllable and are forced server-side.
+            Loan loan = Loan.builder()
+                    .amount(request.getAmount())
+                    .interestRate(request.getInterestRate())
+                    .termMonths(request.getTermMonths())
+                    .status(com.securebank.domain.LoanStatus.PENDING)
+                    .build();
+
             Loan savedLoan = loanService.applyForLoan(loan);
 
             auditService.logAction("LOAN_APPLICATION", "Loan", savedLoan.getId(),
-                    "SUCCESS", "Applied for loan of " + loan.getAmount());
+                    "SUCCESS", "Applied for loan of " + savedLoan.getAmount());
 
             return ResponseEntity.ok(savedLoan);
         } catch (Exception e) {
-            return ResponseEntity.badRequest().body("Loan application failed: " + e.getMessage());
+            return ResponseEntity.badRequest().body("Loan application failed");
         }
+    }
+
+    // SECURE: request DTO exposes only the fields an applicant may set.
+    public static class LoanApplicationRequest {
+        private java.math.BigDecimal amount;
+        private java.math.BigDecimal interestRate;
+        private Integer termMonths;
+
+        public java.math.BigDecimal getAmount() { return amount; }
+        public void setAmount(java.math.BigDecimal amount) { this.amount = amount; }
+        public java.math.BigDecimal getInterestRate() { return interestRate; }
+        public void setInterestRate(java.math.BigDecimal interestRate) { this.interestRate = interestRate; }
+        public Integer getTermMonths() { return termMonths; }
+        public void setTermMonths(Integer termMonths) { this.termMonths = termMonths; }
     }
 
     @PostMapping("/{id}/approve")

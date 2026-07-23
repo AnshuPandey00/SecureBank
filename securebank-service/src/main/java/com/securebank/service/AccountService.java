@@ -9,8 +9,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.security.SecureRandom;
 import java.util.List;
-import java.util.Random;
 
 @Service
 public class AccountService {
@@ -21,12 +21,8 @@ public class AccountService {
     @Autowired
     private AuthService authService;
 
-    /**
-     * VULNERABILITY: Weak Random Number Generation (CWE-330)
-     * Using java.util.Random for account number generation is predictable
-     * Should use SecureRandom instead
-     */
-    private final Random random = new Random();
+    // SECURE: cryptographically strong RNG for account numbers.
+    private final SecureRandom random = new SecureRandom();
 
     @Transactional
     public Account createAccount(Long userId, AccountType accountType, Long tenantId) {
@@ -70,11 +66,10 @@ public class AccountService {
     }
 
     /**
-     * VULNERABILITY: Tenant Isolation Failure (CWE-566)
-     * This method calls findAll() which returns accounts across all tenants
+     * SECURE: scoped to the caller's tenant (replaces the unfiltered findAll()).
      */
     public List<Account> getAllAccounts() {
-        return accountRepository.findAll();
+        return accountRepository.findByTenantId(authService.getCurrentTenantId());
     }
 
     @Transactional

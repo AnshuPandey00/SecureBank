@@ -1,5 +1,6 @@
 package com.securebank.domain;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.*;
 import java.time.LocalDateTime;
@@ -19,6 +20,8 @@ public class ApiKey {
     @Column(name = "user_id", nullable = false)
     private Long userId;
 
+    // SECURE: never serialize the stored key digest to API responses.
+    @JsonIgnore
     @Column(name = "key_hash", nullable = false, unique = true)
     private String keyHash;
 

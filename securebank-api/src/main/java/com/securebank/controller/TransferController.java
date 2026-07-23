@@ -55,7 +55,7 @@ public class TransferController {
         } catch (Exception e) {
             auditService.logAction("TRANSFER", "Transaction", null,
                     "FAILED", "Transfer failed: " + e.getMessage());
-            return ResponseEntity.badRequest().body("Transfer failed: " + e.getMessage());
+            return ResponseEntity.badRequest().body("Transfer failed");
         }
     }
 
@@ -74,7 +74,7 @@ public class TransferController {
 
             return ResponseEntity.ok(transaction);
         } catch (Exception e) {
-            return ResponseEntity.badRequest().body("Wire transfer failed: " + e.getMessage());
+            return ResponseEntity.badRequest().body("Wire transfer failed");
         }
     }
 
